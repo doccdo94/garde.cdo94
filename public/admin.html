@@ -39,6 +39,17 @@
         .tab:hover { transform: translateY(-2px); }
         .tab.active { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; }
         .tab-content { display: none; } .tab-content.active { display: block; }
+        .sous-onglets { display:flex; gap:8px; margin-bottom:16px; flex-wrap:wrap; }
+        .sous-onglet { padding:10px 18px; border:2px solid #e5e7eb; background:white; border-radius:8px; font-weight:600; cursor:pointer; font-size:14px; color:#374151; }
+        .sous-onglet.active { border-color:#667eea; background:#eef2ff; color:#4338ca; }
+        .im-grid { display:grid; grid-template-columns:1fr 1fr; gap:0 16px; }
+        .im-grid .im-full { grid-column:1 / -1; }
+        @media (max-width: 700px) { .im-grid { grid-template-columns:1fr; } }
+        .im-resultats { position:absolute; left:0; right:0; top:100%; background:white; border:2px solid #e5e7eb; border-radius:8px; box-shadow:0 10px 25px rgba(0,0,0,.12); z-index:50; max-height:320px; overflow:auto; }
+        .im-resultat { padding:10px 14px; cursor:pointer; border-bottom:1px solid #f3f4f6; font-size:14px; }
+        .im-resultat:hover { background:#eef2ff; }
+        .im-resultat small { color:#6b7280; }
+        .badge-saisie-admin { display:inline-block; background:#eef2ff; color:#4338ca; font-size:12px; font-weight:600; padding:2px 8px; border-radius:999px; margin-left:6px; vertical-align:middle; }
         .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 20px; margin-bottom: 30px; }
         .stat-card { background: white; border-radius: 12px; padding: 25px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
         .stat-card h3 { color: #6b7280; font-size: 13px; font-weight: 600; margin-bottom: 8px; text-transform: uppercase; }
@@ -295,7 +306,42 @@
                     <div class="stat-card"><h3>Inscriptions</h3><div class="number" id="stat-total">-</div></div>
                     <div class="stat-card"><h3>Disponibles</h3><div class="number" id="stat-disponibles">-</div></div>
                 </div>
-                <div class="table-container">
+                <div class="sous-onglets">
+                    <button class="sous-onglet active" id="sous-onglet-liste" onclick="changerSousOngletInscriptions('liste')">📋 Liste des inscrits</button>
+                    <button class="sous-onglet" id="sous-onglet-manuelle" onclick="changerSousOngletInscriptions('manuelle')">✍️ Inscription manuelle</button>
+                </div>
+                <div class="table-container" id="insc-vue-manuelle" style="display:none">
+                    <div class="table-header"><h2>✍️ Inscrire manuellement un praticien</h2></div>
+                    <p style="color:#6b7280;font-size:14px;margin-bottom:16px">Pour un praticien qui s'inscrit par téléphone ou par courrier. Les mêmes règles que le formulaire public s'appliquent (2 praticiens maximum par date, pas de doublon, date future du calendrier).</p>
+                    <div class="form-group" style="position:relative">
+                        <label>🔎 Rechercher un praticien connu (nom, email ou RPPS)</label>
+                        <input type="text" id="im-recherche" placeholder="Tapez au moins 2 caractères…" autocomplete="off" oninput="rechercherPraticienManuel(this.value)">
+                        <div id="im-resultats" class="im-resultats" style="display:none"></div>
+                    </div>
+                    <form id="form-insc-manuelle" onsubmit="soumettreInscriptionManuelle(event)">
+                        <div class="im-grid">
+                            <div class="form-group im-full"><label>📅 Date de garde *</label><select id="im-date" required></select></div>
+                            <div class="form-group"><label>Nom *</label><input id="im-nom" required></div>
+                            <div class="form-group"><label>Prénom *</label><input id="im-prenom" required></div>
+                            <div class="form-group"><label>Email *</label><input id="im-email" type="email" required></div>
+                            <div class="form-group"><label>Téléphone *</label><input id="im-telephone" required placeholder="06 12 34 56 78"></div>
+                            <div class="form-group"><label>RPPS * (11 chiffres)</label><input id="im-rpps" required maxlength="11" inputmode="numeric"></div>
+                            <div class="form-group"><label>N° de voie *</label><input id="im-numero" required maxlength="10"></div>
+                            <div class="form-group im-full"><label>Voie *</label><input id="im-voie" required placeholder="rue, avenue…"></div>
+                            <div class="form-group"><label>Code postal *</label><input id="im-cp" required maxlength="5" inputmode="numeric"></div>
+                            <div class="form-group"><label>Ville *</label><input id="im-ville" required></div>
+                            <div class="form-group"><label>Étage</label><input id="im-etage"></div>
+                            <div class="form-group"><label>Code d'entrée</label><input id="im-code"></div>
+                        </div>
+                        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:4px 0 18px;font-weight:600;color:#374151"><input type="checkbox" id="im-email-conf" checked style="width:18px;height:18px;accent-color:#667eea"> Envoyer l'email de confirmation au praticien (avec les pièces jointes habituelles)</label>
+                        <p class="login-erreur" id="im-erreur"></p>
+                        <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">
+                            <button type="button" class="btn btn-secondary" onclick="reinitialiserInscriptionManuelle()">Effacer</button>
+                            <button type="submit" class="btn btn-primary" id="im-btn">✅ Inscrire le praticien</button>
+                        </div>
+                    </form>
+                </div>
+                <div class="table-container" id="insc-vue-liste">
                     <div class="table-header"><h2>📋 Inscriptions</h2><div class="table-header-actions"><button class="btn btn-rappels-auto" id="btn-rappels-auto" onclick="declencherTousRappels()">⏰ Déclencher rappels auto</button><button class="btn btn-primary" onclick="exporterExcel()">📥 Export Excel</button><button class="btn btn-primary" onclick="rafraichirInscriptions()">🔄 Rafraîchir</button></div></div>
                     <div id="loading-inscriptions" class="loading"><div class="spinner"></div><p>Chargement...</p></div>
                     <div id="inscriptions-container" style="display:none"></div>

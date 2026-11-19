@@ -139,7 +139,7 @@ function selecteurAnneeHTML() {
 function changerAnneeVue(v) {
   anneeVue = parseInt(v);
   if (ongletActif === 'dates') chargerDates();
-  else if (ongletActif === 'inscriptions') { chargerStats(); chargerInscriptions(); }
+  else if (ongletActif === 'inscriptions') { chargerStats(); chargerInscriptions(); if (sousOngletInscriptions === 'manuelle') chargerDatesInscriptionManuelle(); }
   else if (ongletActif === 'alertes') chargerAlertes();
 }
 
@@ -158,7 +158,7 @@ function changerOnglet(nom) {
   if (nom === 'deploiement') chargerDeploiement();
   else if (nom === 'dates') chargerDates();
   else if (nom === 'documents') chargerDocumentsEtTemplates();
-  else if (nom === 'inscriptions') { chargerStats(); chargerInscriptions(); }
+  else if (nom === 'inscriptions') { chargerStats(); chargerInscriptions(); if (sousOngletInscriptions === 'manuelle') chargerDatesInscriptionManuelle(); }
   else if (nom === 'alertes') chargerAlertes();
   else if (nom === 'envois') chargerEnvois();
 }
@@ -240,7 +240,7 @@ function cartePraticien(i, passee) {
     ${!isEmailEnvoye(j1St)?`<button class="btn btn-rappel-j1" onclick="envoyerRappel(${i.id},'j1')">📧 J-1</button>`:''}
     <button class="btn btn-danger" onclick="supprimerInscription(${i.id})" title="Annuler cette garde">🗑️</button></div>`;
   return `<div class="practitioner-card"><div class="practitioner-info">
-    <h4>Dr ${i.praticien_nom} ${i.praticien_prenom}</h4>
+    <h4>Dr ${i.praticien_nom} ${i.praticien_prenom}${i.saisie_admin ? '<span class="badge-saisie-admin" title="Inscrit manuellement depuis l\'admin">✍️ Saisie manuelle</span>' : ''}</h4>
     <p>📧 ${i.praticien_email} · 📱 ${i.praticien_telephone}</p>
     <p>🏥 ${i.praticien_numero} ${i.praticien_voie}, ${i.praticien_code_postal} ${i.praticien_ville}</p>
     <p>🔢 RPPS: ${i.praticien_rpps}</p>
@@ -255,6 +255,122 @@ function formatDateFr(d) {
   const j = ['dimanche','lundi','mardi','mercredi','jeudi','vendredi','samedi'];
   const m = ['janvier','février','mars','avril','mai','juin','juillet','août','septembre','octobre','novembre','décembre'];
   return `${j[d.getDay()]} ${d.getDate()} ${m[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+// ========== INSCRIPTION MANUELLE (sous-onglet de « Inscriptions ») ==========
+let sousOngletInscriptions = 'liste';
+let imResultats = [];
+let imTimer = null;
+
+function changerSousOngletInscriptions(nom, dateCible) {
+  sousOngletInscriptions = nom;
+  document.getElementById('sous-onglet-liste').classList.toggle('active', nom === 'liste');
+  document.getElementById('sous-onglet-manuelle').classList.toggle('active', nom === 'manuelle');
+  document.getElementById('insc-vue-liste').style.display = nom === 'liste' ? 'block' : 'none';
+  document.getElementById('insc-vue-manuelle').style.display = nom === 'manuelle' ? 'block' : 'none';
+  if (nom === 'manuelle') chargerDatesInscriptionManuelle(dateCible);
+}
+
+// Raccourci depuis « Gardes à pourvoir » : ouvre le formulaire sur la date choisie
+function inscrireManuellementSur(date) {
+  changerOnglet('inscriptions');
+  changerSousOngletInscriptions('manuelle', date);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function chargerDatesInscriptionManuelle(dateCible) {
+  const sel = document.getElementById('im-date');
+  const garder = dateCible || sel.value;
+  sel.innerHTML = '<option value="">Chargement…</option>';
+  try {
+    await chargerAnnees();
+    const r = await fetch(`/api/dates-garde?${anneeParam()}`);
+    const dates = await r.json();
+    const auj = new Date(new Date().toDateString());
+    const dispo = dates.filter(d => d.active && new Date(String(d.date).split('T')[0]) >= auj && parseInt(d.nb_inscriptions) < 2);
+    if (dispo.length === 0) { sel.innerHTML = `<option value="">Aucune date disponible pour ${anneeVue || anneeActive}</option>`; return; }
+    sel.innerHTML = '<option value="">— Choisir une date —</option>' + dispo.map(d => {
+      const v = String(d.date).split('T')[0];
+      const nb = parseInt(d.nb_inscriptions);
+      const ferie = d.type === 'jour_ferie' && d.nom_jour_ferie ? ` (${d.nom_jour_ferie})` : '';
+      return `<option value="${v}">${formatDateFr(new Date(v))}${ferie} — ${nb === 0 ? '2 places' : '1 place'}</option>`;
+    }).join('');
+    if (garder && dispo.some(d => String(d.date).split('T')[0] === garder)) sel.value = garder;
+  } catch (e) { sel.innerHTML = '<option value="">Erreur de chargement des dates</option>'; }
+}
+
+function echapperHTML(t) { return String(t == null ? '' : t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+function rechercherPraticienManuel(q) {
+  clearTimeout(imTimer);
+  const box = document.getElementById('im-resultats');
+  if (String(q).trim().length < 2) { box.style.display = 'none'; return; }
+  imTimer = setTimeout(async () => {
+    try {
+      const r = await fetch(`/api/admin/praticiens/recherche?q=${encodeURIComponent(q.trim())}`);
+      imResultats = await r.json();
+      if (!Array.isArray(imResultats) || imResultats.length === 0) {
+        box.innerHTML = '<div class="im-resultat" style="cursor:default;color:#6b7280">Aucun praticien trouvé — saisissez les informations à la main.</div>';
+      } else {
+        box.innerHTML = imResultats.map((p, idx) => `<div class="im-resultat" onclick="choisirPraticienManuel(${idx})">
+          <strong>Dr ${echapperHTML(p.nom)} ${echapperHTML(p.prenom)}</strong> <small>· ${echapperHTML(p.email)}</small><br>
+          <small>${p.rpps ? 'RPPS ' + echapperHTML(p.rpps) + ' · ' : ''}${echapperHTML(p.ville || '')}${p.source === 'inscription' ? ' · déjà inscrit auparavant' : ' · liste de campagne'}</small></div>`).join('');
+      }
+      box.style.display = 'block';
+    } catch (e) { box.style.display = 'none'; }
+  }, 250);
+}
+
+function choisirPraticienManuel(idx) {
+  const p = imResultats[idx]; if (!p) return;
+  const set = (id, v) => { document.getElementById(id).value = v || ''; };
+  set('im-nom', p.nom); set('im-prenom', p.prenom); set('im-email', p.email); set('im-telephone', p.telephone);
+  set('im-rpps', p.rpps); set('im-numero', p.numero); set('im-voie', p.voie); set('im-cp', p.codePostal);
+  set('im-ville', p.ville); set('im-etage', p.etage); set('im-code', p.codeEntree);
+  document.getElementById('im-resultats').style.display = 'none';
+  document.getElementById('im-recherche').value = `Dr ${p.nom} ${p.prenom}`;
+  document.getElementById('im-erreur').textContent = '';
+}
+
+document.addEventListener('click', e => {
+  const box = document.getElementById('im-resultats');
+  if (box && !e.target.closest('#im-resultats') && e.target.id !== 'im-recherche') box.style.display = 'none';
+});
+
+function reinitialiserInscriptionManuelle() {
+  document.getElementById('form-insc-manuelle').reset();
+  document.getElementById('im-recherche').value = '';
+  document.getElementById('im-erreur').textContent = '';
+  document.getElementById('im-email-conf').checked = true;
+}
+
+async function soumettreInscriptionManuelle(ev) {
+  ev.preventDefault();
+  const v = id => document.getElementById(id).value.trim();
+  const err = document.getElementById('im-erreur'); err.textContent = '';
+  const dateGarde = v('im-date');
+  if (!dateGarde) { err.textContent = 'Choisissez une date de garde.'; return; }
+  const praticien = {
+    nom: v('im-nom'), prenom: v('im-prenom'), email: v('im-email'), telephone: v('im-telephone'),
+    rpps: v('im-rpps').replace(/\D/g, ''), numero: v('im-numero'), voie: v('im-voie'),
+    codePostal: v('im-cp'), ville: v('im-ville'), etage: v('im-etage'), codeEntree: v('im-code')
+  };
+  if (!/^\d{11}$/.test(praticien.rpps)) { err.textContent = 'Le RPPS doit comporter 11 chiffres.'; return; }
+  const envoyerEmail = document.getElementById('im-email-conf').checked;
+  const libDate = document.getElementById('im-date').selectedOptions[0].textContent.split(' — ')[0];
+  if (!confirm(`Inscrire le Dr ${praticien.nom} ${praticien.prenom} le ${libDate} ?${envoyerEmail ? '\n\nUn email de confirmation lui sera envoyé.' : '\n\nAucun email ne sera envoyé.'}`)) return;
+  const btn = document.getElementById('im-btn'); btn.disabled = true; btn.textContent = '⏳ Inscription…';
+  try {
+    const r = await fetch('/api/admin/inscriptions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dateGarde, praticien, envoyerEmail }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.success) { err.textContent = '❌ ' + (d.error || 'Erreur lors de l\'inscription'); return; }
+    let msg = `✅ Dr ${praticien.nom} inscrit le ${libDate}`;
+    if (envoyerEmail) msg += d.email_envoye ? ' — email de confirmation envoyé' : ' — ⚠️ échec de l\'email (renvoyable depuis la liste)';
+    afficherMessage(msg, envoyerEmail && !d.email_envoye ? 'error' : 'success');
+    reinitialiserInscriptionManuelle();
+    await Promise.all([chargerStats(), chargerInscriptions(), chargerDatesInscriptionManuelle()]);
+  } catch (e) { err.textContent = '❌ Erreur réseau'; }
+  finally { btn.disabled = false; btn.textContent = '✅ Inscrire le praticien'; }
 }
 
 async function rafraichirInscriptions() { await chargerStats(); await chargerInscriptions(); afficherMessage('Actualisé'); }
@@ -393,7 +509,7 @@ async function chargerAlertes() {
             <h3>📅 ${label}${typeLabel}</h3>
             <div><span class="badge badge-urgence">0/2 — URGENT</span> <span class="badge badge-info">J-${jMoins}</span></div>
           </div>
-          <div style="padding:16px;color:#991b1b;font-size:14px">⚠️ Aucun praticien inscrit pour cette date. <strong>2 places à pourvoir.</strong></div>
+          <div style="padding:16px;color:#991b1b;font-size:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><span>⚠️ Aucun praticien inscrit pour cette date. <strong>2 places à pourvoir.</strong></span><button class="btn btn-primary" onclick="inscrireManuellementSur('${String(d.date).split('T')[0]}')">✍️ Inscrire un praticien</button></div>
         </div>`;
       });
     }
@@ -418,7 +534,7 @@ async function chargerAlertes() {
               <strong>Dr ${p.nom} ${p.prenom}</strong><br>
               <span style="color:#6b7280;font-size:13px">📧 ${p.email} · 📞 ${p.telephone || '—'}</span>
             </div>` : ''}
-            <div style="color:#92400e;font-size:14px">⚠️ <strong>1 place restante</strong> à pourvoir.</div>
+            <div style="color:#92400e;font-size:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><span>⚠️ <strong>1 place restante</strong> à pourvoir.</span><button class="btn btn-primary" onclick="inscrireManuellementSur('${String(d.date).split('T')[0]}')">✍️ Inscrire un praticien</button></div>
           </div>
         </div>`;
       });

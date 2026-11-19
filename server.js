@@ -353,6 +353,7 @@ cron.schedule('0 7 */4 * *', async () => {
       ALTER TABLE inscriptions ADD COLUMN IF NOT EXISTS email_confirmation_message_id VARCHAR(255);
       ALTER TABLE inscriptions ADD COLUMN IF NOT EXISTS email_rappel_j7_message_id VARCHAR(255);
       ALTER TABLE inscriptions ADD COLUMN IF NOT EXISTS email_rappel_j1_message_id VARCHAR(255);
+      ALTER TABLE inscriptions ADD COLUMN IF NOT EXISTS saisie_admin BOOLEAN DEFAULT false;
     `);
      // Index unique : un même email ne peut pas s'inscrire deux fois
     // sur la même date, quelle que soit la casse.
@@ -813,8 +814,10 @@ app.get('/api/dates/:date/praticiens', async (req, res) => {
 
 const MAX_PRATICIENS_PAR_DATE = 2;
 
-app.post('/api/inscriptions', verifierToken, async (req, res) => {
-  const { dateGarde, praticien } = req.body;
+// Cœur de l'inscription, partagé par le formulaire public et la saisie manuelle admin.
+// Renvoie { code, json } ; options : envoyerEmail (confirmation Brevo), saisieAdmin (trace).
+async function traiterInscription(dateGarde, praticien, { envoyerEmail = true, saisieAdmin = false } = {}) {
+  const res = { _c: 200, _j: null, status(c) { this._c = c; return this; }, json(j) { this._j = j; return this; } };
 
   // ---------- Validations de forme ----------
   if (!praticien || !praticien.email || !praticien.nom || !praticien.prenom) {
@@ -879,18 +882,18 @@ app.post('/api/inscriptions', verifierToken, async (req, res) => {
       `INSERT INTO inscriptions
         (date_garde, praticien_nom, praticien_prenom, praticien_email, praticien_telephone,
          praticien_rpps, praticien_numero, praticien_voie, praticien_code_postal,
-         praticien_ville, praticien_etage, praticien_code_entree)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+         praticien_ville, praticien_etage, praticien_code_entree, saisie_admin)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
       [dateGarde, praticien.nom, praticien.prenom, email, praticien.telephone,
        praticien.rpps, praticien.numero, praticien.voie, praticien.codePostal,
-       praticien.ville, praticien.etage, praticien.codeEntree]
+       praticien.ville, praticien.etage, praticien.codeEntree, saisieAdmin]
     );
 
     await client.query('COMMIT');   // le verrou est libéré ici
 
     const nouv = result.rows[0];
     const estComplet = (nbInscrits + 1) >= MAX_PRATICIENS_PAR_DATE;
-    console.log(`📝 Inscription #${nouv.id} — ${dateGarde} (${nbInscrits + 1}/${MAX_PRATICIENS_PAR_DATE})`);
+    console.log(`📝 Inscription${saisieAdmin ? ' (saisie admin)' : ''} #${nouv.id} — ${dateGarde} (${nbInscrits + 1}/${MAX_PRATICIENS_PAR_DATE})`);
 
     // Marquer le destinataire comme inscrit, UNIQUEMENT dans les campagnes dont
     // l'année cible correspond à l'année de la garde choisie. Une inscription 2026
@@ -919,10 +922,13 @@ app.post('/api/inscriptions', verifierToken, async (req, res) => {
 
     // L'email part APRÈS le commit : un échec Brevo ne doit pas
     // annuler une inscription valide.
-    try { await envoyerEmailConfirmation(nouv); }
-    catch (e) { console.error('Email confirmation:', e.message); }
+    let emailEnvoye = false;
+    if (envoyerEmail) {
+      try { await envoyerEmailConfirmation(nouv); emailEnvoye = true; }
+      catch (e) { console.error('Email confirmation:', e.message); }
+    }
 
-    res.json({ success: true, inscription: nouv, statut: estComplet ? 'complete' : 'partielle' });
+    return res.json({ success: true, inscription: nouv, statut: estComplet ? 'complete' : 'partielle', email_envoye: emailEnvoye });
 
   } catch (e) {
     try { await client.query('ROLLBACK'); } catch (_) {}
@@ -931,11 +937,76 @@ app.post('/api/inscriptions', verifierToken, async (req, res) => {
       return res.status(400).json({ error: 'Déjà inscrit sur cette date' });
     }
     console.error('❌ Inscription:', e.message);
-    res.status(500).json({ error: "Erreur inscription" });
+    return res.status(500).json({ error: "Erreur inscription" });
   } finally {
     client.release();   // indispensable : sinon la connexion fuit
   }
+}
+
+// Inscription publique (lien de campagne)
+app.post('/api/inscriptions', verifierToken, async (req, res) => {
+  const r = await traiterInscription(req.body.dateGarde, req.body.praticien);
+  res.status(r._c).json(r._j);
 });
+
+// Inscription manuelle par l'admin (praticien inscrit par téléphone, courrier…).
+// Mêmes contrôles que le formulaire public ; l'email de confirmation est optionnel.
+app.post('/api/admin/inscriptions', requireAuth, async (req, res) => {
+  const { dateGarde, praticien, envoyerEmail } = req.body || {};
+  const r = await traiterInscription(dateGarde, praticien, { envoyerEmail: envoyerEmail !== false, saisieAdmin: true });
+  res.status(r._c).json(r._j);
+});
+
+// Recherche d'un praticien connu (listes de campagne + inscriptions passées)
+// pour pré-remplir le formulaire de saisie manuelle.
+app.get('/api/admin/praticiens/recherche', requireAuth, async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 2) return res.json([]);
+  const like = `%${q.toLowerCase()}%`;
+  try {
+    const r = await pool.query(
+      `SELECT * FROM (
+         SELECT DISTINCT ON (LOWER(praticien_email))
+           'inscription' AS source, praticien_nom AS nom, praticien_prenom AS prenom, praticien_email AS email,
+           praticien_telephone AS telephone, praticien_rpps AS rpps, praticien_numero AS numero, praticien_voie AS voie,
+           praticien_code_postal AS code_postal, praticien_ville AS ville, praticien_etage AS etage,
+           praticien_code_entree AS code_entree, date_garde AS ref_date
+         FROM inscriptions
+         WHERE LOWER(praticien_nom) LIKE $1 OR LOWER(praticien_prenom) LIKE $1 OR LOWER(praticien_email) LIKE $1 OR praticien_rpps LIKE $1
+         ORDER BY LOWER(praticien_email), date_garde DESC
+       ) a
+       UNION ALL
+       SELECT * FROM (
+         SELECT DISTINCT ON (LOWER(email))
+           'campagne' AS source, cd.nom, cd.prenom, cd.email, COALESCE(NULLIF(cd.telephone,''), cd.telephone2) AS telephone, cd.rpps, cd.numero, cd.voie,
+           cd.code_postal, cd.ville, NULL AS etage, NULL AS code_entree, NULL::date AS ref_date
+         FROM campagne_destinataires cd JOIN campagnes c ON c.id = cd.campagne_id
+         WHERE COALESCE(c.type,'garde') = 'garde' AND cd.email IS NOT NULL
+           AND (LOWER(cd.nom) LIKE $1 OR LOWER(cd.prenom) LIKE $1 OR LOWER(cd.email) LIKE $1 OR cd.rpps LIKE $1)
+         ORDER BY LOWER(cd.email), cd.id DESC
+       ) b
+       LIMIT 40`, [like]);
+    // Une seule fiche par email, la dernière inscription prime sur la liste de campagne
+    const vus = new Map();
+    for (const x of r.rows) {
+      const k = String(x.email || '').toLowerCase();
+      if (!k) continue;
+      const prev = vus.get(k);
+      if (!prev) { vus.set(k, x); continue; }
+      for (const f of Object.keys(x)) if (!prev[f] && x[f]) prev[f] = x[f];
+    }
+    const out = [...vus.values()].slice(0, 10).map(x => ({
+      source: x.source, nom: x.nom || '', prenom: x.prenom || '', email: x.email || '',
+      telephone: normaliserTelephone(x.telephone), rpps: String(x.rpps || '').replace(/\D/g, ''),
+      numero: x.numero || '', voie: x.voie || '',
+      codePostal: x.code_postal ? String(x.code_postal).replace(/\D/g, '').padStart(5, '0') : '',
+      ville: x.ville || '', etage: x.etage || '', codeEntree: x.code_entree || ''
+    }));
+    res.json(out);
+  } catch (e) { console.error('❌ recherche praticien:', e.message); res.status(500).json({ error: 'Erreur serveur' }); }
+});
+
+
 
 app.get('/api/inscriptions', requireAuth, async (req, res) => {
   try { const annee = await resolveAnnee(req); const r = await pool.query('SELECT i.*, (SELECT COUNT(*) FROM inscriptions i2 WHERE i2.date_garde=i.date_garde) as nb_praticiens_total FROM inscriptions i WHERE EXTRACT(YEAR FROM i.date_garde)=$1 ORDER BY date_garde DESC, created_at ASC', [annee]); res.json(r.rows); }
