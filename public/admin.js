@@ -462,7 +462,29 @@ async function declencherTousRappels() {
   try { const r = await fetch('/api/rappels/envoyer',{method:'POST'}); const d = await r.json(); afficherMessage(`Rappels: ${d.detail?.j7_envoyes||0} J-15, ${d.detail?.j1_envoyes||0} J-1`); chargerInscriptions(); } catch(e) { afficherMessage('Erreur','error'); }
 }
 
-async function exporterExcel() { window.open(`/api/export-excel?year=${anneeVue || anneeActive}`); }
+// Export vers le Google Sheet « Garde praticien 94 » : simulation, confirmation, puis écriture
+async function exporterExcel() {
+  const annee = anneeVue || anneeActive;
+  const liste = (titre, t) => t && t.length ? `\n\n${titre} (${t.length}) :\n- ${t.slice(0, 12).join('\n- ')}${t.length > 12 ? `\n… et ${t.length - 12} autre(s)` : ''}` : '';
+  try {
+    const r = await fetch(`/api/export-gsheet?annee=${annee}`);
+    const s = await r.json();
+    if (!r.ok) { alert(`Export Google Sheet impossible :\n${s.error}`); return; }
+    const msg = `Export ${annee} → « ${s.sheet} », onglet « ${s.onglet} »\n` +
+      `${s.nb_inscriptions} inscription(s) · ${s.nb_cellules} cellule(s) à écrire` +
+      liste('Nouveaux praticiens placés', s.nouveaux) +
+      liste('⚠️ Sans ligne libre (non écrits)', s.sans_place) +
+      liste('⚠️ Date absente de l\'onglet (non écrits)', s.dates_absentes) +
+      liste('⚠️ Lignes laissées telles quelles, à vérifier à la main', s.a_verifier);
+    if (s.nb_cellules === 0) { alert(msg + '\n\nLe Sheet est déjà à jour.'); return; }
+    if (!confirm(msg + '\n\nÉcrire dans le Google Sheet ?')) return;
+    const w = await fetch(`/api/export-gsheet?annee=${annee}`, { method: 'POST' });
+    const d = await w.json();
+    if (!w.ok) { alert(`Erreur pendant l'écriture :\n${d.error}`); return; }
+    afficherMessage(`✅ Google Sheet mis à jour (${d.nb_cellules} cellule(s), onglet « ${d.onglet} »)`);
+    window.open(d.url);
+  } catch (e) { afficherMessage('Erreur réseau pendant l\'export Google Sheet', 'error'); }
+}
 
 // ========== ALERTES GARDES À POURVOIR ==========
 
