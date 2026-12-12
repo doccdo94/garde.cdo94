@@ -74,7 +74,9 @@ module.exports = function (app, { pool, requireAuth, resolveAnnee }) {
     { key: 'prenom',      test: h => h === 'prenom' || h.startsWith('prenom ') },
     { key: 'email',       test: h => /mail|courriel/.test(h) },
     { key: 'telephone',   test: h => !h.includes('cabinet') && (/portable|mobile/.test(h) || h === 'tel' || h === 'telephone') },
-    { key: 'numero',      test: h => h === 'numero' || h === 'n°' || h === 'no' || h === 'num' },
+    { key: 'type_voie',   test: h => /^type (de )?(la )?voie/.test(h) },
+    { key: 'nom_voie',    test: h => /^(nom|libelle) (de )?(la )?voie/.test(h) },
+    { key: 'numero',      test: h => /^(numero|n°|no|num)\.?( (de |dans la )?(la )?voie)?$/.test(h) },
     { key: 'voie',        test: h => h === 'voie' || h === 'rue' || h === 'adresse' },
     { key: 'code_postal', test: h => h === 'code postal' || h === 'cp' },
     { key: 'ville',       test: h => h === 'ville' || h === 'commune' },
@@ -106,8 +108,65 @@ module.exports = function (app, { pool, requireAuth, resolveAnnee }) {
     return null;
   }
 
+  // « avenue de Paris » → { type: 'Avenue', nom: 'de Paris' }. Sans type reconnu, tout va dans le nom.
+  const TYPES_VOIE = {
+    rue: 'Rue', r: 'Rue', avenue: 'Avenue', av: 'Avenue', ave: 'Avenue', boulevard: 'Boulevard', bd: 'Boulevard', bld: 'Boulevard', bvd: 'Boulevard',
+    place: 'Place', pl: 'Place', allee: 'Allée', allees: 'Allées', all: 'Allée', impasse: 'Impasse', imp: 'Impasse', chemin: 'Chemin', ch: 'Chemin', che: 'Chemin',
+    route: 'Route', rte: 'Route', quai: 'Quai', cours: 'Cours', crs: 'Cours', square: 'Square', sq: 'Square', villa: 'Villa', cite: 'Cité',
+    passage: 'Passage', pas: 'Passage', sentier: 'Sentier', sente: 'Sente', ruelle: 'Ruelle', residence: 'Résidence', res: 'Résidence',
+    parc: 'Parc', promenade: 'Promenade', esplanade: 'Esplanade', hameau: 'Hameau', mail: 'Mail', faubourg: 'Faubourg', fg: 'Faubourg',
+    chaussee: 'Chaussée', parvis: 'Parvis', venelle: 'Venelle', galerie: 'Galerie', 'rond-point': 'Rond-point', rpt: 'Rond-point',
+    voie: 'Voie', 'lieu-dit': 'Lieu-dit', ld: 'Lieu-dit', domaine: 'Domaine', lotissement: 'Lotissement', zone: 'Zone', za: 'ZA', zac: 'ZAC', zi: 'ZI',
+  };
+  function decouperVoie(voie, numero) {
+    let v = String(voie || '').trim().replace(/\s+/g, ' ');
+    // « 12 bis rue X » saisi dans la voie alors que le numéro est déjà à part
+    const num = String(numero || '').trim();
+    if (num && norm(v).startsWith(norm(num) + ' ')) v = v.slice(num.length).trim();
+    v = v.replace(/^,\s*/, '');
+    const m = v.match(/^([^\s.,]+)\.?[\s,]+(.+)$/);
+    if (m) {
+      const type = TYPES_VOIE[norm(m[1])];
+      if (type) return { type, nom: m[2].trim() };
+    }
+    return { type: '', nom: v };
+  }
+
+  // Options du menu déroulant d'une colonne (validation « liste » ou « liste d'une plage »)
+  async function lireOptionsMenu(titreOnglet, col, premiereLigne) {
+    const plage = `${quoteSheet(titreOnglet)}!${colLetter(col)}${premiereLigne}:${colLetter(col)}1000`;
+    const r = await sheetsFetch(`${API}/${SHEET_ID}?ranges=${encodeURIComponent(plage)}` +
+      `&fields=${encodeURIComponent('sheets(data(rowData(values(dataValidation))))')}`);
+    const rowData = ((((r.sheets || [])[0] || {}).data || [])[0] || {}).rowData || [];
+    const options = new Set(), cache = {};
+    for (const row of rowData) {
+      const dv = ((row.values || [])[0] || {}).dataValidation;
+      if (!dv || !dv.condition) continue;
+      const vals = (dv.condition.values || []).map(v => String(v.userEnteredValue || '').trim()).filter(Boolean);
+      if (dv.condition.type === 'ONE_OF_LIST') vals.forEach(v => options.add(v));
+      else if (dv.condition.type === 'ONE_OF_RANGE' && vals[0]) {
+        const ref = vals[0].replace(/^=/, '').replace(/\$/g, '');
+        if (!cache[ref]) {
+          const v = await sheetsFetch(`${API}/${SHEET_ID}/values/${encodeURIComponent(ref)}`);
+          cache[ref] = (v.values || []).flat().map(x => String(x).trim()).filter(Boolean);
+        }
+        cache[ref].forEach(v => options.add(v));
+      }
+    }
+    return [...options];
+  }
+
+  // Type calculé (« Avenue ») → option exacte du menu (« AVENUE », « Av. », « AV »…), ou null si absente
+  function versOptionMenu(type, options) {
+    const canon = t => { const n = norm(t).replace(/\.$/, ''); return norm(TYPES_VOIE[n] || n); };
+    const cible = canon(type);
+    return options.find(o => norm(o) === norm(type)) || options.find(o => canon(o) === cible) || null;
+  }
+
   function valeursPraticien(i) {
+    const voie = decouperVoie(i.praticien_voie, i.praticien_numero);
     return {
+      type_voie: voie.type, nom_voie: voie.nom,
       rpps: digits(i.praticien_rpps), nom: i.praticien_nom || '', prenom: i.praticien_prenom || '',
       email: i.praticien_email || '', telephone: i.praticien_telephone || '',
       numero: i.praticien_numero || '', voie: i.praticien_voie || '',
@@ -146,6 +205,9 @@ module.exports = function (app, { pool, requireAuth, resolveAnnee }) {
     if (hIdx < 0 || cols.date === undefined) throw new Error(`Colonne « Date du Jour » introuvable dans l'onglet « ${onglet.title} »`);
     if (cols.nom === undefined && cols.rpps === undefined) throw new Error(`Colonnes praticien (NOM / RPPS) introuvables dans l'onglet « ${onglet.title} »`);
 
+    // 3 bis. « Type de voie » en menu déroulant : on lit ses options pour écrire la valeur exacte
+    const optionsTypeVoie = cols.type_voie !== undefined ? await lireOptionsMenu(onglet.title, cols.type_voie, hIdx + 2) : [];
+
     // 4. Lignes de chaque date (dans l'ordre du Sheet : a puis b)
     const lignesParDate = {};
     for (let r = hIdx + 1; r < lignes.length; r++) {
@@ -168,7 +230,7 @@ module.exports = function (app, { pool, requireAuth, resolveAnnee }) {
     };
 
     const ecritures = [];   // { r, i, nouveau }
-    const rapport = { nouveaux: [], mis_a_jour: [], sans_place: [], dates_absentes: [], a_verifier: [] };
+    const rapport = { nouveaux: [], mis_a_jour: [], sans_place: [], dates_absentes: [], a_verifier: [], type_voie_hors_menu: [] };
     const libelle = i => `${i.praticien_nom} ${i.praticien_prenom}`.trim();
     const dateFr = k => k.split('-').reverse().join('/');
 
@@ -201,9 +263,18 @@ module.exports = function (app, { pool, requireAuth, resolveAnnee }) {
     const data = [];
     for (const { r, i } of ecritures) {
       const v = valeursPraticien(i);
+      if (optionsTypeVoie.length && v.type_voie) {
+        const opt = versOptionMenu(v.type_voie, optionsTypeVoie);
+        if (opt) v.type_voie = opt;
+        else {   // type absent du menu : pas de valeur invalide, l'adresse entière va dans « Nom de voie »
+          rapport.type_voie_hors_menu.push(`${(lignes[r] || [])[cols.date]} — ${libelle(i)} : « ${v.type_voie} » absent du menu, adresse mise dans Nom de voie`);
+          v.nom_voie = `${v.type_voie} ${v.nom_voie}`.trim(); v.type_voie = '';
+        }
+      }
       for (const key of Object.keys(v)) {
         if (cols[key] === undefined) continue;
         if (String(v[key]) === cell(r, key)) continue;          // inchangé
+        if (String(v[key]).trim() === '' && cell(r, key) !== '') continue;   // ne jamais effacer une saisie du Sheet
         data.push({ range: `${quoteSheet(onglet.title)}!${colLetter(cols[key])}${r + 1}`, values: [[v[key]]] });
       }
     }
@@ -220,6 +291,7 @@ module.exports = function (app, { pool, requireAuth, resolveAnnee }) {
       url: `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit#gid=${onglet.sheetId}`,
       ligne_entetes: hIdx + 1, colonnes: colonnesTrouvees,
       nb_inscriptions: insc.length, nb_cellules: data.length,
+      menu_type_voie: optionsTypeVoie,
       ...rapport,
     };
   }
