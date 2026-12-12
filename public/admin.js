@@ -475,7 +475,9 @@ async function exporterExcel() {
       liste('Nouveaux praticiens placés', s.nouveaux) +
       liste('⚠️ Sans ligne libre (non écrits)', s.sans_place) +
       liste('⚠️ Date absente de l\'onglet (non écrits)', s.dates_absentes) +
-      liste('⚠️ Lignes laissées telles quelles, à vérifier à la main', s.a_verifier);
+      liste('⚠️ Lignes laissées telles quelles, à vérifier à la main', s.a_verifier) +
+      liste('⚠️ Type de voie absent du menu déroulant', s.type_voie_hors_menu) +
+      (s.colonnes && s.colonnes.type_voie && !(s.menu_type_voie || []).length ? '\n\nℹ️ Aucun menu déroulant détecté sur « Type de Voie »' : '');
     if (s.nb_cellules === 0) { alert(msg + '\n\nLe Sheet est déjà à jour.'); return; }
     if (!confirm(msg + '\n\nÉcrire dans le Google Sheet ?')) return;
     const w = await fetch(`/api/export-gsheet?annee=${annee}`, { method: 'POST' });
