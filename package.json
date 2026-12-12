@@ -24,7 +24,8 @@
     "express-session": "^1.18.1",
     "exceljs": "^4.4.0",
 "@supabase/supabase-js": "^2.49.1",
-    "adm-zip": "^0.5.16"
+    "adm-zip": "^0.5.16",
+    "google-auth-library": "^9.15.0"
   },
   "devDependencies": {
     "nodemon": "^3.0.2"
