@@ -2653,6 +2653,9 @@ require('./envois-routes')(app, {
   autoDetectMapping, tempUploads, ExcelJS, multer, AdmZip, cron,
 });
 
+// ========== EXPORT GOOGLE SHEET « Garde praticien 94 » ==========
+require('./gsheet-routes')(app, { pool, requireAuth, resolveAnnee });
+
 app.listen(PORT, () => { console.log(`🚀 Serveur sur http://localhost:${PORT}`); });
 
 // ============================================================
