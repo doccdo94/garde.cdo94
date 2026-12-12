@@ -230,14 +230,29 @@ module.exports = function (app, { pool, requireAuth, resolveAnnee }) {
     };
 
     const ecritures = [];   // { r, i, nouveau }
-    const rapport = { nouveaux: [], mis_a_jour: [], sans_place: [], dates_absentes: [], a_verifier: [], type_voie_hors_menu: [] };
+    const rapport = { nouveaux: [], mis_a_jour: [], sans_place: [], dates_absentes: [], a_verifier: [], type_voie_hors_menu: [], feries_dimanche_vides: [] };
+    const effacements = [];   // lignes du bloc férié à vider (jour férié = dimanche)
     const libelle = i => `${i.praticien_nom} ${i.praticien_prenom}`.trim();
     const dateFr = k => k.split('-').reverse().join('/');
 
     const toutesDates = new Set([...Object.keys(parDate), ...Object.keys(lignesParDate)]);
     for (const k of [...toutesDates].sort()) {
       const inscs = parDate[k] || [];
-      const rows = lignesParDate[k] || [];
+      let rows = lignesParDate[k] || [];
+      // Jour férié tombant un dimanche : la date apparaît dans les deux blocs. Consigne du Sheet :
+      // « ne pas remplir si le jour tombe un dimanche » → on remplit le bloc DIMANCHES (2 dernières lignes).
+      // Les lignes du bloc férié sont vidées si elles ne contiennent qu'un praticien de cette date (copie de l'app).
+      if (rows.length > 2 && new Date(k + 'T12:00:00Z').getUTCDay() === 0) {
+        const ferie = rows.slice(0, rows.length - 2);
+        rows = rows.slice(-2);
+        for (const r of ferie) {
+          if (!occupee(r)) continue;
+          if (inscs.some(i => memePraticien(r, i))) {
+            effacements.push(r);
+            rapport.feries_dimanche_vides.push(`${dateFr(k)} ligne ${r + 1} (bloc jours fériés) — ${cell(r, 'nom')} déplacé dans le bloc DIMANCHES`);
+          } else rapport.a_verifier.push(`${dateFr(k)} ligne ${r + 1} — ${cell(r, 'nom')} ${cell(r, 'prenom')} : jour férié tombant un dimanche, ligne à vider à la main`.trim());
+        }
+      }
       if (inscs.length && !rows.length) {
         inscs.forEach(i => rapport.dates_absentes.push(`${dateFr(k)} — ${libelle(i)}`));
         continue;
@@ -273,9 +288,15 @@ module.exports = function (app, { pool, requireAuth, resolveAnnee }) {
       }
       for (const key of Object.keys(v)) {
         if (cols[key] === undefined) continue;
-        if (String(v[key]) === cell(r, key)) continue;          // inchangé
+        if (String(v[key]).normalize('NFC') === cell(r, key).normalize('NFC')) continue;   // inchangé
         if (String(v[key]).trim() === '' && cell(r, key) !== '') continue;   // ne jamais effacer une saisie du Sheet
         data.push({ range: `${quoteSheet(onglet.title)}!${colLetter(cols[key])}${r + 1}`, values: [[v[key]]] });
+      }
+    }
+    for (const r of effacements) {
+      for (const key of ['rpps', 'nom', 'prenom', 'email', 'telephone', 'numero', 'type_voie', 'nom_voie', 'voie', 'code_postal', 'ville', 'etage', 'code_entree']) {
+        if (cols[key] === undefined || cell(r, key) === '') continue;
+        data.push({ range: `${quoteSheet(onglet.title)}!${colLetter(cols[key])}${r + 1}`, values: [['']] });
       }
     }
     if (ecrire && data.length) {
