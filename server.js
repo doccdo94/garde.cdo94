@@ -957,6 +957,48 @@ app.post('/api/admin/inscriptions', requireAuth, async (req, res) => {
   res.status(r._c).json(r._j);
 });
 
+// Modification par l'admin des coordonnées d'un inscrit (téléphone, adresse, étage, code d'entrée).
+// Date, nom, email et RPPS ne sont pas modifiables ici. Option : appliquer à toutes ses gardes à venir.
+let colonneModifAdmin = false;
+app.put('/api/admin/inscriptions/:id', requireAuth, async (req, res) => {
+  const b = req.body || {};
+  const txt = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
+  const c = {
+    telephone: txt(b.telephone, 20), numero: txt(b.numero, 10), voie: txt(b.voie, 200),
+    codePostal: txt(b.codePostal, 10), ville: txt(b.ville, 100), etage: txt(b.etage, 50), codeEntree: txt(b.codeEntree, 50),
+  };
+  if (!validerTelephone(c.telephone)) return res.status(400).json({ error: 'Téléphone invalide' });
+  if (!/^\d{5}$/.test(c.codePostal)) return res.status(400).json({ error: 'Code postal invalide (5 chiffres)' });
+  if (!c.numero || !c.voie || !c.ville) return res.status(400).json({ error: 'N° de voie, voie et ville sont obligatoires' });
+  try {
+    if (!colonneModifAdmin) {
+      await pool.query('ALTER TABLE inscriptions ADD COLUMN IF NOT EXISTS modifie_admin_at TIMESTAMP');
+      colonneModifAdmin = true;
+    }
+    const r0 = await pool.query('SELECT id, praticien_email, praticien_nom, date_garde FROM inscriptions WHERE id=$1', [req.params.id]);
+    if (r0.rows.length === 0) return res.status(404).json({ error: 'Inscription introuvable' });
+    const insc = r0.rows[0];
+    const valeurs = [c.telephone, c.numero, c.voie, c.codePostal, c.ville, c.etage || null, c.codeEntree || null];
+    const set = `praticien_telephone=$1, praticien_numero=$2, praticien_voie=$3, praticien_code_postal=$4,
+                 praticien_ville=$5, praticien_etage=$6, praticien_code_entree=$7, modifie_admin_at=NOW()`;
+    let r;
+    if (b.appliquerAToutes) {
+      // La garde choisie + ses autres gardes à venir de la même année (même email)
+      r = await pool.query(`UPDATE inscriptions SET ${set}
+        WHERE id=$8 OR (LOWER(praticien_email)=LOWER($9) AND date_garde >= CURRENT_DATE
+                        AND EXTRACT(YEAR FROM date_garde)=EXTRACT(YEAR FROM $10::date))
+        RETURNING id`, [...valeurs, insc.id, insc.praticien_email, insc.date_garde]);
+    } else {
+      r = await pool.query(`UPDATE inscriptions SET ${set} WHERE id=$8 RETURNING id`, [...valeurs, insc.id]);
+    }
+    console.log(`✏️ Coordonnées modifiées — Dr ${insc.praticien_nom} (${r.rowCount} garde(s) : #${r.rows.map(x => x.id).join(', #')})`);
+    res.json({ success: true, nb: r.rowCount, ids: r.rows.map(x => x.id) });
+  } catch (e) {
+    console.error('❌ Modification inscription:', e.message);
+    res.status(500).json({ error: 'Erreur lors de la modification' });
+  }
+});
+
 // Recherche d'un praticien connu (listes de campagne + inscriptions passées)
 // pour pré-remplir le formulaire de saisie manuelle.
 app.get('/api/admin/praticiens/recherche', requireAuth, async (req, res) => {
