@@ -238,6 +238,7 @@ function cartePraticien(i, passee) {
     ${!isEmailEnvoye(confSt)?`<button class="btn btn-success" onclick="renvoyerEmail(${i.id})">📧 Renvoyer</button>`:''}
     ${!isEmailEnvoye(j7St)?`<button class="btn btn-rappel-j7" onclick="envoyerRappel(${i.id},'j7')">📧 J-15</button>`:''}
     ${!isEmailEnvoye(j1St)?`<button class="btn btn-rappel-j1" onclick="envoyerRappel(${i.id},'j1')">📧 J-1</button>`:''}
+    <button class="btn btn-secondary" onclick="modifierInscription(${i.id})" title="Modifier téléphone, adresse, code">✏️</button>
     <button class="btn btn-danger" onclick="supprimerInscription(${i.id})" title="Annuler cette garde">🗑️</button></div>`;
   return `<div class="practitioner-card"><div class="practitioner-info">
     <h4>Dr ${i.praticien_nom} ${i.praticien_prenom}${i.saisie_admin ? '<span class="badge-saisie-admin" title="Inscrit manuellement depuis l\'admin">✍️ Saisie manuelle</span>' : ''}</h4>
@@ -266,9 +267,12 @@ function changerSousOngletInscriptions(nom, dateCible) {
   sousOngletInscriptions = nom;
   document.getElementById('sous-onglet-liste').classList.toggle('active', nom === 'liste');
   document.getElementById('sous-onglet-manuelle').classList.toggle('active', nom === 'manuelle');
+  document.getElementById('sous-onglet-modification').classList.toggle('active', nom === 'modification');
   document.getElementById('insc-vue-liste').style.display = nom === 'liste' ? 'block' : 'none';
   document.getElementById('insc-vue-manuelle').style.display = nom === 'manuelle' ? 'block' : 'none';
+  document.getElementById('insc-vue-modification').style.display = nom === 'modification' ? 'block' : 'none';
   if (nom === 'manuelle') chargerDatesInscriptionManuelle(dateCible);
+  if (nom === 'modification') { modInscrits = []; reinitialiserModification(); }   // rechargé à la recherche (année affichée)
 }
 
 // Raccourci depuis « Gardes à pourvoir » : ouvre le formulaire sur la date choisie
@@ -372,6 +376,117 @@ async function soumettreInscriptionManuelle(ev) {
   } catch (e) { err.textContent = '❌ Erreur réseau'; }
   finally { btn.disabled = false; btn.textContent = '✅ Inscrire le praticien'; }
 }
+
+// ========== MODIFICATION D'UNE INSCRIPTION (sous-onglet de « Inscriptions ») ==========
+let modInscrits = [];      // inscriptions de l'année affichée
+let modResultats = [];
+let modCourante = null;
+let modTimer = null;
+
+async function chargerInscritsModif() {
+  const r = await fetch(`/api/inscriptions?${anneeParam()}`);
+  modInscrits = r.ok ? await r.json() : [];
+  return modInscrits;
+}
+
+const dateCourteFr = d => { const s = String(d).split('T')[0]; return `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}`; };
+
+function rechercherInscritModif(q) {
+  clearTimeout(modTimer);
+  const box = document.getElementById('mod-resultats');
+  const t = String(q).trim().toLowerCase();
+  if (t.length < 2) { box.style.display = 'none'; return; }
+  modTimer = setTimeout(async () => {
+    try {
+      if (!modInscrits.length) await chargerInscritsModif();
+      const sansAccent = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const tt = sansAccent(t);
+      modResultats = modInscrits.filter(i => [i.praticien_nom, i.praticien_prenom, i.praticien_email, i.praticien_rpps, dateCourteFr(i.date_garde)]
+        .some(v => sansAccent(v).includes(tt)))
+        .sort((a, b) => String(a.date_garde).localeCompare(String(b.date_garde))).slice(0, 15);
+      box.innerHTML = modResultats.length ? modResultats.map((i, idx) => `<div class="im-resultat" onclick="choisirInscritModif(${idx})">
+          <strong>Dr ${echapperHTML(i.praticien_nom)} ${echapperHTML(i.praticien_prenom)}</strong> <small>· garde du ${formatDateFr(new Date(String(i.date_garde).split('T')[0]))}</small><br>
+          <small>${echapperHTML(i.praticien_numero)} ${echapperHTML(i.praticien_voie)}, ${echapperHTML(i.praticien_code_postal)} ${echapperHTML(i.praticien_ville)} · ${echapperHTML(i.praticien_telephone)}</small></div>`).join('')
+        : `<div class="im-resultat" style="cursor:default;color:#6b7280">Aucun inscrit trouvé pour ${anneeVue || anneeActive}.</div>`;
+      box.style.display = 'block';
+    } catch (e) { box.style.display = 'none'; }
+  }, 200);
+}
+
+function remplirFormModif(i) {
+  modCourante = i;
+  const set = (id, v) => { document.getElementById(id).value = v || ''; };
+  set('mod-telephone', i.praticien_telephone); set('mod-numero', i.praticien_numero); set('mod-voie', i.praticien_voie);
+  set('mod-cp', i.praticien_code_postal); set('mod-ville', i.praticien_ville); set('mod-etage', i.praticien_etage); set('mod-code', i.praticien_code_entree);
+  document.getElementById('mod-entete').innerHTML = `<strong>Dr ${echapperHTML(i.praticien_nom)} ${echapperHTML(i.praticien_prenom)}</strong> — garde du <strong>${formatDateFr(new Date(String(i.date_garde).split('T')[0]))}</strong><br>
+    <small>📧 ${echapperHTML(i.praticien_email)} · 🔢 RPPS ${echapperHTML(i.praticien_rpps)}</small>`;
+  // Le même praticien a-t-il d'autres gardes à venir cette année ?
+  const auj = new Date().toISOString().slice(0, 10);
+  const autres = modInscrits.filter(x => x.id !== i.id && String(x.praticien_email).toLowerCase() === String(i.praticien_email).toLowerCase()
+    && String(x.date_garde).slice(0, 10) >= auj);
+  const lab = document.getElementById('mod-toutes-label');
+  lab.style.display = autres.length ? 'flex' : 'none';
+  document.getElementById('mod-toutes').checked = true;
+  document.getElementById('mod-toutes-texte').textContent = autres.length
+    ? `Appliquer aussi à ses ${autres.length} autre(s) garde(s) à venir (${autres.map(x => dateCourteFr(x.date_garde)).join(', ')})` : '';
+  document.getElementById('mod-erreur').textContent = '';
+  document.getElementById('form-modif').style.display = 'block';
+  document.getElementById('mod-resultats').style.display = 'none';
+  document.getElementById('mod-recherche').value = `Dr ${i.praticien_nom} ${i.praticien_prenom} — ${dateCourteFr(i.date_garde)}`;
+}
+
+function choisirInscritModif(idx) { if (modResultats[idx]) remplirFormModif(modResultats[idx]); }
+
+// Raccourci depuis la liste des inscrits (bouton ✏️)
+async function modifierInscription(id) {
+  changerSousOngletInscriptions('modification');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  await chargerInscritsModif();
+  const i = modInscrits.find(x => x.id === id);
+  if (i) remplirFormModif(i); else afficherMessage('Inscription introuvable', 'error');
+}
+
+function reinitialiserModification() {
+  modCourante = null;
+  document.getElementById('form-modif').reset();
+  document.getElementById('form-modif').style.display = 'none';
+  document.getElementById('mod-recherche').value = '';
+  document.getElementById('mod-erreur').textContent = '';
+}
+
+async function soumettreModification(ev) {
+  ev.preventDefault();
+  if (!modCourante) return;
+  const v = id => document.getElementById(id).value.trim();
+  const err = document.getElementById('mod-erreur'); err.textContent = '';
+  const champs = { telephone: v('mod-telephone'), numero: v('mod-numero'), voie: v('mod-voie'), codePostal: v('mod-cp'),
+    ville: v('mod-ville'), etage: v('mod-etage'), codeEntree: v('mod-code') };
+  if (!/^\d{5}$/.test(champs.codePostal)) { err.textContent = 'Le code postal doit comporter 5 chiffres.'; return; }
+  const avant = { telephone: modCourante.praticien_telephone, numero: modCourante.praticien_numero, voie: modCourante.praticien_voie,
+    codePostal: modCourante.praticien_code_postal, ville: modCourante.praticien_ville, etage: modCourante.praticien_etage, codeEntree: modCourante.praticien_code_entree };
+  const lib = { telephone: 'Téléphone', numero: 'N°', voie: 'Voie', codePostal: 'Code postal', ville: 'Ville', etage: 'Étage', codeEntree: 'Code d\'entrée' };
+  const diff = Object.keys(champs).filter(k => String(champs[k] || '') !== String(avant[k] || ''));
+  if (!diff.length) { err.textContent = 'Aucune modification.'; return; }
+  const toutes = document.getElementById('mod-toutes-label').style.display !== 'none' && document.getElementById('mod-toutes').checked;
+  const recap = diff.map(k => `• ${lib[k]} : « ${avant[k] || '—'} » → « ${champs[k] || '—'} »`).join('\n');
+  if (!confirm(`Modifier Dr ${modCourante.praticien_nom} ${modCourante.praticien_prenom} ?\n\n${recap}${toutes ? '\n\nAppliqué aussi à ses autres gardes à venir.' : ''}`)) return;
+  const btn = document.getElementById('mod-btn'); btn.disabled = true; btn.textContent = '⏳ Enregistrement…';
+  try {
+    const r = await fetch(`/api/admin/inscriptions/${modCourante.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...champs, appliquerAToutes: toutes }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.success) { err.textContent = '❌ ' + (d.error || 'Erreur lors de la modification'); return; }
+    afficherMessage(`✅ Dr ${modCourante.praticien_nom} modifié (${d.nb} garde(s)). Pensez à relancer l'export Google Sheet.`);
+    reinitialiserModification();
+    await Promise.all([chargerInscritsModif(), chargerInscriptions()]);
+  } catch (e) { err.textContent = '❌ Erreur réseau'; }
+  finally { btn.disabled = false; btn.textContent = '💾 Enregistrer les modifications'; }
+}
+
+document.addEventListener('click', e => {
+  const box = document.getElementById('mod-resultats');
+  if (box && !e.target.closest('#mod-resultats') && e.target.id !== 'mod-recherche') box.style.display = 'none';
+});
 
 async function rafraichirInscriptions() { await chargerStats(); await chargerInscriptions(); afficherMessage('Actualisé'); }
 

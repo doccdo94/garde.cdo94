@@ -309,6 +309,34 @@
                 <div class="sous-onglets">
                     <button class="sous-onglet active" id="sous-onglet-liste" onclick="changerSousOngletInscriptions('liste')">📋 Liste des inscrits</button>
                     <button class="sous-onglet" id="sous-onglet-manuelle" onclick="changerSousOngletInscriptions('manuelle')">✍️ Inscription manuelle</button>
+                    <button class="sous-onglet" id="sous-onglet-modification" onclick="changerSousOngletInscriptions('modification')">✏️ Modification</button>
+                </div>
+                <div class="table-container" id="insc-vue-modification" style="display:none">
+                    <div class="table-header"><h2>✏️ Modifier les coordonnées d'un inscrit</h2></div>
+                    <p style="color:#6b7280;font-size:14px;margin-bottom:16px">Corriger le téléphone, l'adresse du lieu de garde, l'étage ou le code d'entrée d'un praticien déjà inscrit. La date de garde, le nom, l'email et le RPPS ne se modifient pas ici (pour changer de date : annuler puis réinscrire).</p>
+                    <div class="form-group" style="position:relative">
+                        <label>🔎 Rechercher un inscrit (nom, prénom, email, RPPS ou date jj/mm)</label>
+                        <input type="text" id="mod-recherche" placeholder="Tapez au moins 2 caractères…" autocomplete="off" oninput="rechercherInscritModif(this.value)">
+                        <div id="mod-resultats" class="im-resultats" style="display:none"></div>
+                    </div>
+                    <form id="form-modif" onsubmit="soumettreModification(event)" style="display:none">
+                        <div id="mod-entete" style="background:#eef2ff;border-radius:8px;padding:12px 14px;margin-bottom:16px;font-size:14px;color:#374151"></div>
+                        <div class="im-grid">
+                            <div class="form-group"><label>Téléphone *</label><input id="mod-telephone" required placeholder="06 12 34 56 78"></div>
+                            <div class="form-group"><label>N° de voie *</label><input id="mod-numero" required maxlength="10"></div>
+                            <div class="form-group im-full"><label>Voie *</label><input id="mod-voie" required placeholder="rue, avenue…"></div>
+                            <div class="form-group"><label>Code postal *</label><input id="mod-cp" required maxlength="5" inputmode="numeric"></div>
+                            <div class="form-group"><label>Ville *</label><input id="mod-ville" required></div>
+                            <div class="form-group"><label>Étage</label><input id="mod-etage"></div>
+                            <div class="form-group"><label>Code d'entrée</label><input id="mod-code"></div>
+                        </div>
+                        <label id="mod-toutes-label" style="display:none;align-items:center;gap:8px;cursor:pointer;margin:4px 0 18px;font-weight:600;color:#374151"><input type="checkbox" id="mod-toutes" checked style="width:18px;height:18px;accent-color:#667eea"> <span id="mod-toutes-texte"></span></label>
+                        <p class="login-erreur" id="mod-erreur"></p>
+                        <div style="display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap">
+                            <button type="button" class="btn btn-secondary" onclick="reinitialiserModification()">Annuler</button>
+                            <button type="submit" class="btn btn-primary" id="mod-btn">💾 Enregistrer les modifications</button>
+                        </div>
+                    </form>
                 </div>
                 <div class="table-container" id="insc-vue-manuelle" style="display:none">
                     <div class="table-header"><h2>✍️ Inscrire manuellement un praticien</h2></div>
